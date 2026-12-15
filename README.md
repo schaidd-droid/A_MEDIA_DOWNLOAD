@@ -1,0 +1,77 @@
+# A Media Download
+
+Programa da família **A Media** para baixar vídeos/áudios públicos
+(YouTube, Instagram, TikTok e qualquer site que o yt-dlp suporte),
+converter para **MP3 320 kbps**, ouvir na playlist estilo Winamp e
+pré-visualizar no PVW. Versões para **Windows** e **Mac**, com o logo
+**A Media Download Studio** no topo da janela e como ícone do app.
+
+## Novidades da v1.1.0
+
+- **Progresso de download de verdade**: a barra e a porcentagem avançam
+  durante todo o download — não ficam mais paradas em 1% até o fim.
+  Causa do defeito: o comando do yt-dlp usava `--print`, que suprime
+  todas as linhas de progresso; agora o app pede o progresso detalhado
+  (`--no-quiet --progress` + modelo legível por máquina).
+- **Marcadores no rodapé**: porcentagem, tamanho baixado/total,
+  velocidade, fragmento (quando é HLS), parte 1/2 (vídeo+áudio),
+  item da playlist, **tempo decorrido** (contando a cada segundo) e
+  **tempo restante** estimado. Sem tamanho total conhecido, a barra
+  mostra atividade indeterminada em vez de um número congelado.
+- Fases de pós-processamento nomeadas no rodapé: "Juntando vídeo +
+  áudio (ffmpeg)…" e "Convertendo para MP3 320 kbps (ffmpeg)…",
+  com o contador de tempo andando.
+- Conversão local para MP3 também com porcentagem real e contador.
+- **Versão Mac** (`.app` com ícone, assinatura ad-hoc) além da Windows.
+- **yt-dlp e ffmpeg embutidos** nas duas versões: não precisa instalar
+  nada. O preview PVW usa Qt Multimedia nas builds (o MPV continua
+  sendo usado se estiver instalado ao rodar pelo código-fonte).
+
+## Como baixar (Windows e Mac)
+
+1. Abra a aba **Actions** do repositório e clique na build mais recente
+   ("Build Windows app" ou "Build macOS app").
+2. Na seção **Artifacts**, baixe `A_Media_Download_windows`
+   (o `A_Media_Download.exe`) ou `A_Media_Download_mac` (o `.zip` com o
+   `A_Media_Download.app`).
+3. **Windows**: se o SmartScreen barrar, clique em
+   **"Mais informações" → "Executar assim mesmo"**.
+4. **Mac**: descompacte o `.zip`, arraste o app para onde quiser e, na
+   primeira abertura, clique com o **botão direito → Abrir** (o app não
+   é notarizado pela Apple; isso é normal nos programas da família).
+
+## Onde ficam os arquivos
+
+- Downloads e MP3 convertidos: `Documentos/A_Media_Download/Downloads`
+  (nos dois sistemas).
+- Configurações: `Documentos/A_Media_Download/config.json`.
+
+## Como usar
+
+1. Cole o link público do vídeo/áudio e clique em **Info** para conferir
+   título e duração.
+2. Escolha a qualidade (melhor, 1080p, 720p ou **somente áudio → MP3
+   320 kbps**) e clique em **Baixar**. Acompanhe os marcadores no rodapé.
+3. Para converter um arquivo da máquina para MP3 320, use o botão de
+   conversão ou arraste o arquivo para a playlist.
+4. Clique num arquivo baixado para ver/ouvir no PVW; os MP3 tocam na
+   playlist estilo Winamp (loop, volume, tempo regressivo).
+
+Baixe apenas conteúdo público e respeite os direitos de quem publicou.
+
+## Rodando pelo código-fonte
+
+```
+python -m pip install -r requirements.txt
+python A_Media_Download.py
+python A_Media_Download.py --versao
+```
+
+## Histórico
+
+- **v1.1.0** (2026-12-15): progresso/marcadores/contador de tempo
+  corrigidos, versão Mac, yt-dlp + ffmpeg embutidos, logo/ícone nos
+  dois sistemas.
+- **v1.0.x**: versão original do Alan (download, MP3 320, playlist
+  Winamp, PVW), preservada em `A_Media_Download.original.py` no
+  projeto local.
