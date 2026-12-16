@@ -6,6 +6,30 @@ converter para **MP3 320 kbps**, ouvir na playlist estilo Winamp e
 pré-visualizar no PVW. Versões para **Windows** e **Mac**, com o logo
 **A Media Download Studio** no topo da janela e como ícone do app.
 
+## Novidades da v1.1.2 (preview de vídeo no Mac)
+
+- **O vídeo baixado agora toca e aparece no preview (PVW) do Mac.**
+  Causa do defeito: nas builds não há libmpv, então o preview usa o
+  player do sistema (AVFoundation no macOS), que não decodifica
+  VP9/AV1/WebM/MKV — e o download podia gerar exatamente isso (ex.:
+  MP4 com VP9 do YouTube). O resultado era preview preto e mudo, sem
+  nenhum erro na tela.
+- **Download já nasce compatível**: a seleção de formato prefere
+  H.264 + AAC em MP4 na qualidade pedida (com fallback para o melhor
+  formato quando não há H.264).
+- **Proxy de preview automático**: se o arquivo (baixado ou local) for
+  de um formato que o Mac não toca direto, o programa gera em segundo
+  plano um proxy MP4 H.264/AAC com o ffmpeg embutido, mostrando
+  "Preparando preview para o Mac… %" — e guarda em cache, então da
+  segunda vez abre na hora. O arquivo original não é alterado.
+- **Erros do preview nunca silenciosos**: formato não suportado,
+  arquivo não encontrado etc. aparecem nomeados no PVW e no log.
+- Pausado, o primeiro frame do vídeo aparece no preview (antes podia
+  ficar preto até dar play).
+- Windows sem mudança de comportamento; layout/tela cheia do Mac,
+  progresso e contador como na v1.1.1. A prova final é no MacBook:
+  baixar um vídeo e conferir imagem + som no PVW.
+
 ## Novidades da v1.1.1 (correção do Mac)
 
 - **Abre em tela cheia no Mac**: a janela já abre maximizada ocupando a
@@ -90,6 +114,8 @@ python A_Media_Download.py --versao
 
 ## Histórico
 
+- **v1.1.2** (2026-12-16): preview de vídeo no Mac (download prefere
+  H.264/AAC, proxy automático p/ VP9/AV1/WebM/MKV, erros nomeados).
 - **v1.1.1** (2026-12-16): correção de layout do Mac (abre maximizada/
   tela cheia, painéis sem corte, resize responsivo, português padrão).
 - **v1.1.0** (2026-12-15): progresso/marcadores/contador de tempo

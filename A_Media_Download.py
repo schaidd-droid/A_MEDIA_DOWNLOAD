@@ -42,6 +42,7 @@ logo no topo + ícone nos dois sistemas).
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import math
 import os
@@ -91,7 +92,7 @@ except Exception:
 # ===================== constantes / pastas =====================
 
 APP_NAME = "A Media Download"
-APP_VERSION = "1.1.1"
+APP_VERSION = "1.1.2"
 APP_DIR = Path.home() / "Documents" / "A_Media_Download"
 DEFAULT_DOWNLOADS = APP_DIR / "Downloads"
 CONFIG_PATH = APP_DIR / "config.json"
@@ -1243,11 +1244,13 @@ class DownloadWorker(QThread):
             )
         )
         if self.quality == "1080":
-            fmt = "bv*[height<=1080]+ba/b[height<=1080]/b"
+            fmt = ("bv*[vcodec^=avc1][height<=1080]+ba[acodec^=mp4a]/"
+                   "bv*[height<=1080]+ba/b[height<=1080]/b")
             sort = "res:1080,ext:mp4:m4a"
             audio_only = False
         elif self.quality == "720":
-            fmt = "bv*[height<=720]+ba/b[height<=720]/b"
+            fmt = ("bv*[vcodec^=avc1][height<=720]+ba[acodec^=mp4a]/"
+                   "bv*[height<=720]+ba/b[height<=720]/b")
             sort = "res:720,ext:mp4:m4a"
             audio_only = False
         elif self.quality == "audio":
@@ -1257,7 +1260,7 @@ class DownloadWorker(QThread):
             audio_only = True
         else:
             # best — prioriza ≥1080 (YouTube/Vimeo); Instagram usa best disponível
-            fmt = "bv*+ba/b"
+            fmt = "bv*[vcodec^=avc1]+ba[acodec^=mp4a]/bv*+ba/b"
             sort = "res:1080,ext:mp4:m4a"
             audio_only = False
 
@@ -2042,6 +2045,139 @@ class RealAudioVu:
         self._ok = False
 
 
+
+# ===================== Preview no Mac (proxy) =====================
+# Nas builds nao ha libmpv: o PVW usa Qt Multimedia. No macOS o backend
+# e o AVFoundation, que NAO decodifica VP9/AV1/WebM/MKV/AVI etc. Como o
+# download pode gerar MP4 com VP9/AV1 (YouTube) ou o usuario pode abrir
+# qualquer arquivo local, nesses casos o preview ficava preto e mudo,
+# sem erro nenhum na tela. Solucao: gerar um proxy MP4 H.264/AAC com o
+# ffmpeg embutido (cacheado) e tocar o proxy no Qt Multimedia.
+
+_AVF_VIDEO_OK = {"h264", "hevc"}
+_AVF_AUDIO_OK = {"aac", "mp3", "alac", "pcm_s16le", "pcm_s24le"}
+_AVF_EXT_OK = {".mp4", ".mov", ".m4v"}
+_AUDIO_EXT_OK = {".mp3", ".m4a", ".aac", ".wav", ".aif", ".aiff"}
+
+
+def parse_ffmpeg_probe(text: str) -> dict:
+    """Extrai codecs/duracao da saida de `ffmpeg -i arquivo` (stderr)."""
+    info = {"video": None, "audio": None, "duration": 0.0}
+    for line in (text or "").splitlines():
+        m = re.search(r"Duration:\s*(\d+):(\d+):([\d.]+)", line)
+        if m:
+            info["duration"] = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
+        m = re.search(r"Stream #\d+:\d+.*?: Video: ([a-zA-Z0-9_]+)", line)
+        if m and info["video"] is None:
+            info["video"] = m.group(1).lower()
+        m = re.search(r"Stream #\d+:\d+.*?: Audio: ([a-zA-Z0-9_]+)", line)
+        if m and info["audio"] is None:
+            info["audio"] = m.group(1).lower()
+    return info
+
+
+def probe_media(path: str) -> dict:
+    ff = find_ffmpeg_cmd()
+    if not ff:
+        return {"video": None, "audio": None, "duration": 0.0}
+    try:
+        r = subprocess.run([ff, "-hide_banner", "-nostdin", "-i", str(path)],
+                           capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", timeout=20,
+                           creationflags=win_flags())
+        return parse_ffmpeg_probe((r.stderr or "") + (r.stdout or ""))
+    except Exception:
+        return {"video": None, "audio": None, "duration": 0.0}
+
+
+def preview_needs_proxy(path: str, probe: dict, platform: str | None = None) -> bool:
+    """True se o Qt Multimedia/AVFoundation nao toca este arquivo direto.
+
+    So vale para o macOS (backend AVFoundation). No Windows o PVW segue
+    como sempre foi. Audio puro compativel nao precisa de proxy.
+    """
+    if (platform or sys.platform) != "darwin":
+        return False
+    ext = Path(path).suffix.lower()
+    video, audio = probe.get("video"), probe.get("audio")
+    if video is None:
+        return ext not in _AUDIO_EXT_OK and audio not in _AVF_AUDIO_OK
+    if ext not in _AVF_EXT_OK:
+        return True
+    if video not in _AVF_VIDEO_OK:
+        return True
+    if audio is not None and audio not in _AVF_AUDIO_OK:
+        return True
+    return False
+
+
+def preview_proxy_path(path: str) -> Path:
+    """Caminho do proxy em cache, chaveado por arquivo+mtime+tamanho."""
+    try:
+        st = Path(path).stat()
+        key = f"{Path(path).resolve()}|{int(st.st_mtime)}|{st.st_size}"
+    except Exception:
+        key = str(path)
+    digest = hashlib.sha1(key.encode("utf-8", "replace")).hexdigest()[:16]
+    try:
+        from PySide6.QtCore import QStandardPaths
+        base = QStandardPaths.writableLocation(QStandardPaths.CacheLocation)
+    except Exception:
+        base = ""
+    root = Path(base) if base else Path.home() / ".cache" / "A_Media_Download"
+    return root / "preview" / f"{digest}.mp4"
+
+
+class PreviewProxyWorker(QThread):
+    """Gera o proxy H.264/AAC do preview sem travar a UI."""
+    progress = Signal(int)          # 0..100
+    done = Signal(str, str)         # (original, proxy)
+    failed = Signal(str, str)       # (original, erro nomeado)
+
+    def __init__(self, src: str, dst: Path, duration: float = 0.0):
+        super().__init__()
+        self.src, self.dst, self.duration = src, dst, float(duration or 0)
+
+    def run(self):
+        ff = find_ffmpeg_cmd()
+        if not ff:
+            self.failed.emit(self.src, "ffmpeg embutido não encontrado")
+            return
+        try:
+            self.dst.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.dst.with_suffix(".part.mp4")
+            cmd = [ff, "-hide_banner", "-nostdin", "-y", "-i", self.src,
+                   "-vf", "scale='min(1280,iw)':-2",
+                   "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+                   "-pix_fmt", "yuv420p",
+                   "-c:a", "aac", "-b:a", "160k",
+                   "-movflags", "+faststart",
+                   "-progress", "pipe:1", "-nostats", str(tmp)]
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, text=True,
+                                    encoding="utf-8", errors="replace",
+                                    creationflags=win_flags())
+            last = -1
+            for line in proc.stdout:
+                m = re.match(r"out_time_ms=(\d+)", line.strip())
+                if m and self.duration > 0:
+                    pct = min(99, int(int(m.group(1)) / 1e6 / self.duration * 100))
+                    if pct != last:
+                        last = pct
+                        self.progress.emit(pct)
+            err = proc.stderr.read() if proc.stderr else ""
+            proc.wait()
+            if proc.returncode != 0 or not tmp.is_file() or tmp.stat().st_size == 0:
+                tail = " ".join((err or "").strip().splitlines()[-2:])
+                self.failed.emit(self.src, f"ffmpeg não gerou o preview ({tail[:160]})")
+                return
+            tmp.replace(self.dst)
+            self.progress.emit(100)
+            self.done.emit(self.src, str(self.dst))
+        except Exception as e:
+            self.failed.emit(self.src, f"erro ao preparar o preview: {e}")
+
+
 class PvwPlayer:
     """Preview estável: MPV embutido ou Qt Multimedia.
     VU: mesma estratégia do Presenter (FileVuProbe + loopback + af-metadata).
@@ -2064,6 +2200,9 @@ class PvwPlayer:
         self._file_vu = None
         self._vu_engine = None
         self._file_vu = None
+        self.on_error = None      # callable(str) — erro nomeado p/ a UI
+        self._want_play = False
+        self._first_frame_done = False
         self._build()
 
     def _build(self):
@@ -2116,11 +2255,73 @@ class PvwPlayer:
                 self._audio.setVolume(1.0)
                 self._player.setAudioOutput(self._audio)
                 self._player.setVideoOutput(self._video)
+                self._player.errorOccurred.connect(self._on_qt_error)
+                self._player.mediaStatusChanged.connect(self._on_qt_status)
                 self.backend = "qtmm"
                 return
             except Exception as e:
                 LOG.debug("[PVW] qtmm:", e)
         self.backend = "none"
+
+    def _report_error(self, msg: str):
+        LOG.debug("[PVW erro]", msg)
+        if callable(self.on_error):
+            try:
+                self.on_error(msg)
+            except Exception:
+                pass
+
+    def _on_qt_error(self, error, error_string=""):
+        nomes = {}
+        try:
+            nomes = {
+                QMediaPlayer.NoError: "",
+                QMediaPlayer.ResourceError: "arquivo não encontrado ou inacessível",
+                QMediaPlayer.FormatError: "formato/codec não suportado pelo player do Mac",
+                QMediaPlayer.NetworkError: "erro de rede ao abrir o vídeo",
+                QMediaPlayer.AccessDeniedError: "sem permissão para abrir o arquivo",
+            }
+        except Exception:
+            pass
+        nome = nomes.get(error, "erro no player de preview")
+        if not nome:
+            return
+        detalhe = f" ({error_string})" if error_string else ""
+        self._report_error(f"Preview: {nome}{detalhe}")
+
+    def _on_qt_status(self, status):
+        try:
+            if status == QMediaPlayer.InvalidMedia:
+                self._report_error(
+                    "Preview: o player do Mac não conseguiu abrir este "
+                    "formato/codec")
+                return
+            if status in (QMediaPlayer.LoadedMedia, QMediaPlayer.BufferedMedia):
+                if not self._want_play and not self._first_frame_done:
+                    self._first_frame_done = True
+                    self._show_first_frame()
+        except Exception:
+            pass
+
+    def _show_first_frame(self):
+        """Pausado, o AVFoundation pode nao desenhar frame nenhum:
+        toca um instante mudo e pausa, para a imagem aparecer."""
+        if self.backend != "qtmm" or not self._player:
+            return
+        try:
+            vol = self._audio.volume() if self._audio else 1.0
+            if self._audio:
+                self._audio.setVolume(0.0)
+            self._player.play()
+
+            def _pause():
+                if not self._want_play and self._player:
+                    self._player.pause()
+                if self._audio:
+                    self._audio.setVolume(vol)
+            QTimer.singleShot(120, _pause)
+        except Exception:
+            pass
 
     def _setup_af_observer(self):
         if self._mpv is None or self._vu_obs:
@@ -2220,6 +2421,7 @@ class PvwPlayer:
                 return False
         if self.backend == "qtmm" and self._player is not None:
             try:
+                self._first_frame_done = False
                 self._player.setSource(QUrl.fromLocalFile(path) if Path(path).is_file() else QUrl(path))
                 try:
                     fv = getattr(self, "_file_vu", None)
@@ -2242,6 +2444,7 @@ class PvwPlayer:
                     pass
                 self._mpv.pause = False
             elif self.backend == "qtmm" and self._player:
+                self._want_play = True
                 self._player.play()
         except Exception:
             pass
@@ -2251,6 +2454,7 @@ class PvwPlayer:
             if self.backend == "mpv" and self._mpv:
                 self._mpv.pause = True
             elif self.backend == "qtmm" and self._player:
+                self._want_play = False
                 self._player.pause()
         except Exception:
             pass
@@ -3410,6 +3614,9 @@ class MainWindow(QMainWindow):
             self._log(f"VU: {e}")
         self.lbl_meta.setText(f"Player: {self._player.backend.upper()}")
         self._log(f"PVW backend: {self._player.backend}")
+        self._player.on_error = self._on_pvw_error
+        self._proxy_worker = None
+        self._proxy_pending = None  # (path, autoplay) aguardando proxy
 
     def _log(self, msg: str):
         try:
@@ -3666,11 +3873,41 @@ class MainWindow(QMainWindow):
             self.btn_convert.setEnabled(True)
 
     # ---- PVW transport ----
+    def _on_pvw_error(self, msg: str):
+        self.lbl_meta.setText(msg)
+        self._log(msg)
+
     def _load_in_pvw(self, path: str, autoplay: bool = False):
         if not path or not Path(path).is_file():
+            self._on_pvw_error("Preview: arquivo não encontrado")
             return
         if self._player is None:
             self._init_player()
+        # Mac sem libmpv: formato que o AVFoundation nao decodifica
+        # (VP9/AV1/WebM/MKV...) toca via proxy H.264/AAC em cache.
+        if self._player.backend == "qtmm" and sys.platform == "darwin":
+            probe = probe_media(path)
+            if preview_needs_proxy(path, probe):
+                proxy = preview_proxy_path(path)
+                if proxy.is_file() and proxy.stat().st_size > 0:
+                    self._log(f"PVW: preview via proxy ({probe.get('video') or 'formato'} "
+                              f"não toca direto no Mac)")
+                    path = str(proxy)
+                else:
+                    self._current_path = path
+                    self.lbl_title.setText(Path(path).name)
+                    self.lbl_meta.setText(
+                        "Preparando preview para o Mac… 0% "
+                        f"({probe.get('video') or 'formato'} não toca direto)")
+                    self._log("PVW: gerando proxy de preview…")
+                    self._proxy_pending = (path, autoplay)
+                    worker = PreviewProxyWorker(path, proxy, probe.get("duration", 0))
+                    worker.progress.connect(self._on_proxy_progress)
+                    worker.done.connect(self._on_proxy_done)
+                    worker.failed.connect(self._on_proxy_failed)
+                    self._proxy_worker = worker
+                    worker.start()
+                    return
         ok = self._player.load(path)
         self._current_path = path
         self.lbl_title.setText(Path(path).name)
@@ -3684,7 +3921,37 @@ class MainWindow(QMainWindow):
         else:
             self._log("Falha ao carregar no PVW")
 
+    def _on_proxy_progress(self, pct: int):
+        if self._proxy_pending:
+            self.lbl_meta.setText(f"Preparando preview para o Mac… {pct}%")
+
+    def _on_proxy_done(self, original: str, proxy: str):
+        pending, self._proxy_pending = self._proxy_pending, None
+        if not pending or pending[0] != original:
+            return
+        self._log("PVW: proxy de preview pronto")
+        # carrega o proxy mantendo titulo/caminho do arquivo original
+        ok = self._player.load(proxy)
+        self._current_path = original
+        self.lbl_title.setText(Path(original).name)
+        self.lbl_meta.setText(original)
+        if ok:
+            if pending[1]:
+                self._player.play()
+            else:
+                self._player.pause()
+        else:
+            self._on_pvw_error("Preview: falha ao carregar o proxy gerado")
+
+    def _on_proxy_failed(self, original: str, erro: str):
+        self._proxy_pending = None
+        self._on_pvw_error(f"Preview: {erro}")
+
     def on_play(self):
+        if getattr(self, "_proxy_pending", None):
+            path, _ = self._proxy_pending
+            self._proxy_pending = (path, True)  # toca assim que o proxy ficar pronto
+            return
         if self._player:
             self._player.play()
 
