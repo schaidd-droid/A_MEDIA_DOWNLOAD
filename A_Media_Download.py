@@ -65,7 +65,7 @@ from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QLabel, QPushButton, QLineEdit, QProgressBar, QListWidget, QListWidgetItem,
     QMessageBox, QFrame, QComboBox, QTextEdit, QAbstractItemView,
-    QSlider, QSizePolicy, QFileDialog, QSplitter, QScrollArea,
+    QSlider, QSizePolicy, QFileDialog, QSplitter, QScrollArea, QGridLayout,
 )
 
 # ---- motores de vídeo (opcionais) ----
@@ -91,7 +91,7 @@ except Exception:
 # ===================== constantes / pastas =====================
 
 APP_NAME = "A Media Download"
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.1.1"
 APP_DIR = Path.home() / "Documents" / "A_Media_Download"
 DEFAULT_DOWNLOADS = APP_DIR / "Downloads"
 CONFIG_PATH = APP_DIR / "config.json"
@@ -2614,7 +2614,7 @@ class TimelineSlider(QSlider):
 
 STYLE = """
 QMainWindow { background: #080C12; }
-QWidget { color: #E8EEF6; font-family: "Segoe UI"; font-size: 13px; }
+QWidget { color: #E8EEF6; font-family: "Segoe UI", "Helvetica Neue", Arial, sans-serif; font-size: 13px; }
 QLabel#title { font-size: 20px; font-weight: 800; color: #F2F7FF; }
 QLabel#sub { color: #7A8A9A; font-size: 11px; }
 QLineEdit, QComboBox {
@@ -2624,7 +2624,7 @@ QLineEdit, QComboBox {
 QLineEdit:focus { border-color: #4A9BE0; }
 QPushButton {
     background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #2A3548, stop:1 #1A2433);
-    border: 1px solid #3A4E66; border-radius: 8px; padding: 8px 14px;
+    border: 1px solid #3A4E66; border-radius: 8px; padding: 8px 10px;
     font-weight: 700; color: #E8EEF6;
 }
 QPushButton:hover {
@@ -2643,7 +2643,7 @@ QPushButton#danger {
     background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #A04040, stop:1 #602020);
     border-color: #C06060;
 }
-QPushButton#tr { min-width: 48px; min-height: 32px; font-size: 14px; }
+QPushButton#tr { min-width: 40px; min-height: 30px; font-size: 14px; padding: 4px 6px; }
 QProgressBar {
     background: #0C121A; border: 1px solid #2A3544; border-radius: 6px;
     text-align: center; color: #D0E0F0; height: 16px;
@@ -2660,7 +2660,7 @@ QListWidget::item:selected { background: #1E3A5C; }
 QListWidget::item:hover { background: #1A2838; }
 QTextEdit {
     background: #0A1018; border: 1px solid #2A3544; border-radius: 8px;
-    color: #8A9AAA; font-family: Consolas, monospace; font-size: 11px;
+    color: #8A9AAA; font-family: Consolas, Menlo, monospace; font-size: 11px;
 }
 QSlider::groove:horizontal { height: 0px; }
 QSplitter::handle {
@@ -2704,6 +2704,9 @@ class MainWindow(QMainWindow):
         self._file_vu = None
         self._layout_ready = False
         self._geom_save_timer = None
+        self._responsive_timer = None
+        self._logo_pix_cache = None
+        self._logo_applied_h = -1
         self._playlist_mode = False  # True enquanto a playlist MP3 está no comando
         self._playlist_index = -1
         self._mp3_removed_paths = set()  # removidos só da playlist (não apaga disco)
@@ -2712,10 +2715,17 @@ class MainWindow(QMainWindow):
         # loop: 0=off, 1=faixa (track), 2=playlist inteira
         self._loop_mode = 0
 
-        # idioma (config ou padrão pt)
+        # idioma: portugues e o padrao nos dois sistemas (igual ao Windows).
+        # Nao ha deteccao de idioma do sistema; um "es" salvo sem escolha
+        # explicita (cliques acidentais no botao de idioma na v1.1.0, como
+        # na foto do Mac do Alan) volta para pt uma unica vez.
         try:
-            _cfg_lang = load_config().get("language", "pt")
-            set_language(str(_cfg_lang))
+            _cfg = load_config()
+            _cfg_lang = str(_cfg.get("language", "pt"))
+            if _cfg_lang != "pt" and not _cfg.get("language_explicit"):
+                _cfg_lang = "pt"
+                save_config({"language": "pt"})
+            set_language(_cfg_lang)
         except Exception:
             set_language("pt")
 
@@ -2818,6 +2828,8 @@ class MainWindow(QMainWindow):
         self.quality.addItem(tr("q_720"), "720")
         self.quality.addItem(tr("q_audio"), "audio")
         self.quality.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.quality.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.quality.setMinimumContentsLength(16)
         qrow.addWidget(self.quality, 1)
         self.lbl_plat = QLabel("")
         self.lbl_plat.setObjectName("sub")
@@ -2930,6 +2942,7 @@ class MainWindow(QMainWindow):
         self.list = FileDragList()
         self.list.setSelectionMode(QAbstractItemView.SingleSelection)
         self.list.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self.list.setMinimumSize(0, 48)
         self.list.setIconSize(QSize(72, 48))
         self.list.setSpacing(2)
         self.list.setDragEnabled(True)
@@ -2942,7 +2955,7 @@ class MainWindow(QMainWindow):
             "QListWidget::item:hover { background: #1A2838; }"
         )
         lay_all.addWidget(self.list, 1)
-        rowb = QHBoxLayout()
+        rowb = QGridLayout()
         rowb.setSpacing(4)
         self.btn_open = QPushButton(tr("btn_open_ext"))
         self.btn_open.setToolTip(tr("tip_open_ext"))
@@ -2950,9 +2963,13 @@ class MainWindow(QMainWindow):
         self.btn_refresh = QPushButton(tr("btn_clear_list"))
         self.btn_refresh.setToolTip(tr("tip_clear_list"))
         self.btn_change = QPushButton(tr("btn_dest"))
-        for b in (self.btn_open, self.btn_folder, self.btn_refresh, self.btn_change):
-            b.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Fixed)
-            rowb.addWidget(b)
+        for i, b in enumerate(
+            (self.btn_open, self.btn_folder, self.btn_refresh, self.btn_change)
+        ):
+            b.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+            rowb.addWidget(b, i // 2, i % 2)
+        rowb.setColumnStretch(0, 1)
+        rowb.setColumnStretch(1, 1)
         lay_all.addLayout(rowb)
         self.split_lists.addWidget(col_all)
 
@@ -3001,14 +3018,14 @@ class MainWindow(QMainWindow):
         lcd_lay.setSpacing(2)
         self.lbl_mp3_status = QLabel("STOPPED")
         self.lbl_mp3_status.setStyleSheet(
-            "color:#00E060; font-family: Consolas, 'Courier New', monospace;"
+            "color:#00E060; font-family: Consolas, Menlo, 'Courier New', monospace;"
             "font-size:10px; font-weight:800; background:transparent; border:none;"
         )
         lcd_lay.addWidget(self.lbl_mp3_status)
         self.lbl_mp3_track = QLabel("— sem faixa —")
         self.lbl_mp3_track.setWordWrap(True)
         self.lbl_mp3_track.setStyleSheet(
-            "color:#40FF90; font-family: Consolas, 'Courier New', monospace;"
+            "color:#40FF90; font-family: Consolas, Menlo, 'Courier New', monospace;"
             "font-size:12px; font-weight:700; background:transparent; border:none;"
         )
         self.lbl_mp3_track.setMinimumHeight(28)
@@ -3017,20 +3034,20 @@ class MainWindow(QMainWindow):
         time_row.setSpacing(6)
         self.lbl_mp3_time = QLabel("0:00")
         self.lbl_mp3_time.setStyleSheet(
-            "color:#00E060; font-family: Consolas, 'Courier New', monospace;"
+            "color:#00E060; font-family: Consolas, Menlo, 'Courier New', monospace;"
             "font-size:18px; font-weight:900; background:transparent; border:none;"
         )
         time_row.addWidget(self.lbl_mp3_time)
         self.lbl_mp3_time_total = QLabel("/ 0:00")
         self.lbl_mp3_time_total.setStyleSheet(
-            "color:#208040; font-family: Consolas, 'Courier New', monospace;"
+            "color:#208040; font-family: Consolas, Menlo, 'Courier New', monospace;"
             "font-size:12px; font-weight:700; background:transparent; border:none;"
         )
         time_row.addWidget(self.lbl_mp3_time_total)
         time_row.addStretch(1)
         self.lbl_mp3_kbps = QLabel("320 kbps")
         self.lbl_mp3_kbps.setStyleSheet(
-            "color:#30A050; font-family: Consolas, 'Courier New', monospace;"
+            "color:#30A050; font-family: Consolas, Menlo, 'Courier New', monospace;"
             "font-size:9px; font-weight:700; background:transparent; border:none;"
         )
         time_row.addWidget(self.lbl_mp3_kbps)
@@ -3068,7 +3085,7 @@ class MainWindow(QMainWindow):
             "    stop:0 #4A4A58, stop:1 #2A2A34);"
             "  border: 1px solid #6A6A78; border-radius: 4px;"
             "  color: #E8E8F0; font-weight: 800; font-size: 13px;"
-            "  min-width: 32px; min-height: 28px; padding: 2px 6px;"
+            "  min-width: 20px; min-height: 28px; padding: 2px 2px;"
             "}"
             "QPushButton:hover {"
             "  background: qlineargradient(x1:0,y1:0,x2:0,y2:1,"
@@ -3099,18 +3116,19 @@ class MainWindow(QMainWindow):
             self.btn_mp3_stop, self.btn_mp3_next,
         ):
             b.setStyleSheet(WA_BTN)
-            b.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Fixed)
-            tr_mp3.addWidget(b)
+            b.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+            tr_mp3.addWidget(b, 1)
         tr_mp3.addStretch(1)
         # loop cíclico: off → faixa → playlist
         self.btn_mp3_loop = QPushButton("⟳")
         self.btn_mp3_loop.setCheckable(True)
         self.btn_mp3_loop.setToolTip(tr("tip_loop"))
         self.btn_mp3_loop.setStyleSheet(WA_BTN)
-        tr_mp3.addWidget(self.btn_mp3_loop)
+        self.btn_mp3_loop.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        tr_mp3.addWidget(self.btn_mp3_loop, 1)
         self.lbl_loop_mode = QLabel("OFF")
         self.lbl_loop_mode.setStyleSheet(
-            "color:#808890; font-size:9px; font-weight:800; min-width:28px;"
+            "color:#808890; font-size:9px; font-weight:800; min-width:24px;"
             "background:transparent; border:none;"
         )
         tr_mp3.addWidget(self.lbl_loop_mode)
@@ -3161,6 +3179,7 @@ class MainWindow(QMainWindow):
         self.list_mp3.setObjectName("winampList")
         self.list_mp3.setSelectionMode(QAbstractItemView.SingleSelection)
         self.list_mp3.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self.list_mp3.setMinimumSize(0, 48)
         self.list_mp3.setAcceptDrops(True)
         self.list_mp3.setDragDropMode(QAbstractItemView.DropOnly)
         self.list_mp3.setToolTip(
@@ -3175,7 +3194,7 @@ class MainWindow(QMainWindow):
             "  border: 1px solid #1A2A1A;"
             "  border-radius: 4px;"
             "  color: #30D060;"
-            "  font-family: Consolas, 'Courier New', monospace;"
+            "  font-family: Consolas, Menlo, 'Courier New', monospace;"
             "  font-size: 11px;"
             "  outline: none;"
             "  padding: 2px;"
@@ -3203,13 +3222,15 @@ class MainWindow(QMainWindow):
             "Escolher vídeo ou áudio local na máquina e converter para MP3 CBR 320 kbps"
         )
         self.btn_convert.setMinimumHeight(36)
+        self.btn_convert.setMinimumWidth(0)
+        self.btn_convert.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.btn_convert.setStyleSheet(
             "QPushButton {"
             "  background: qlineargradient(x1:0,y1:0,x2:0,y2:1,"
             "    stop:0 #2ECC71, stop:0.5 #1E9A4A, stop:1 #147A38);"
             "  border: 2px solid #6AFF9A; border-radius: 7px;"
-            "  color: #F0FFF4; font-weight: 900; font-size: 12px;"
-            "  letter-spacing: 0.4px; padding: 8px 12px;"
+            "  color: #F0FFF4; font-weight: 900; font-size: 11px;"
+            "  padding: 8px 4px;"
             "}"
             "QPushButton:hover {"
             "  background: qlineargradient(x1:0,y1:0,x2:0,y2:1,"
@@ -3236,7 +3257,7 @@ class MainWindow(QMainWindow):
         # proporção inicial ~ 65% PVW / 35% lista
         self.split_body.setStretchFactor(0, 3)
         self.split_body.setStretchFactor(1, 2)
-        self.split_body.setSizes([700, 380])
+        self.split_body.setSizes([640, 520])
 
         self.split_main.addWidget(self.split_body)
 
@@ -3431,20 +3452,20 @@ class MainWindow(QMainWindow):
                     if playing:
                         self.lbl_mp3_status.setText("▶ PLAYING")
                         self.lbl_mp3_status.setStyleSheet(
-                            "color:#00E060; font-family: Consolas, 'Courier New', monospace;"
+                            "color:#00E060; font-family: Consolas, Menlo, 'Courier New', monospace;"
                             "font-size:10px; font-weight:800; background:transparent; border:none;"
                         )
                     else:
                         if pos > 200:
                             self.lbl_mp3_status.setText("⏸ PAUSED")
                             self.lbl_mp3_status.setStyleSheet(
-                                "color:#E0C040; font-family: Consolas, 'Courier New', monospace;"
+                                "color:#E0C040; font-family: Consolas, Menlo, 'Courier New', monospace;"
                                 "font-size:10px; font-weight:800; background:transparent; border:none;"
                             )
                         else:
                             self.lbl_mp3_status.setText("⏹ STOPPED")
                             self.lbl_mp3_status.setStyleSheet(
-                                "color:#60A070; font-family: Consolas, 'Courier New', monospace;"
+                                "color:#60A070; font-family: Consolas, Menlo, 'Courier New', monospace;"
                                 "font-size:10px; font-weight:800; background:transparent; border:none;"
                             )
             except Exception:
@@ -4024,7 +4045,7 @@ class MainWindow(QMainWindow):
             self.lbl_mp3_time.setText("0:00")
             self.lbl_mp3_status.setText("⏹ STOPPED")
             self.lbl_mp3_status.setStyleSheet(
-                "color:#60A070; font-family: Consolas, 'Courier New', monospace;"
+                "color:#60A070; font-family: Consolas, Menlo, 'Courier New', monospace;"
                 "font-size:10px; font-weight:800; background:transparent; border:none;"
             )
         except Exception:
@@ -4388,9 +4409,16 @@ class MainWindow(QMainWindow):
 
     def _apply_logo(self):
         """Logo da marca A Media Download Studio — arquivo ao lado do app / resources / embutido."""
-        pix = QPixmap()
+        try:
+            _alvo_h = int(self.logo_lbl.maximumHeight() or 110)
+        except Exception:
+            _alvo_h = 110
+        if self._logo_pix_cache is not None and abs(_alvo_h - self._logo_applied_h) <= 4:
+            return
+        self._logo_applied_h = _alvo_h
+        pix = self._logo_pix_cache if self._logo_pix_cache is not None else QPixmap()
         found = ""
-        for c in self._logo_candidates():
+        for c in (() if not pix.isNull() else self._logo_candidates()):
             try:
                 if c.is_file():
                     pix = QPixmap(str(c))
@@ -4445,6 +4473,7 @@ class MainWindow(QMainWindow):
                 app.setWindowIcon(QIcon(pix))
         except Exception:
             pass
+        self._logo_pix_cache = pix
         scaled = pix.scaled(max_w, max_h, Qt.KeepAspectRatio, Qt.SmoothTransformation)
         self.logo_lbl.setPixmap(scaled)
         self.logo_lbl.setMinimumHeight(min(scaled.height() + 10, max_h + 16))
@@ -4458,9 +4487,17 @@ class MainWindow(QMainWindow):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        # debounce: reaplicar o layout responsivo (e reescalar o logo) a
+        # cada resizeEvent deixava o arrastar da janela pesado/sem resposta
         try:
             if getattr(self, "_layout_ready", False):
-                self._apply_responsive_layout()
+                if self._responsive_timer is None:
+                    self._responsive_timer = QTimer(self)
+                    self._responsive_timer.setSingleShot(True)
+                    self._responsive_timer.timeout.connect(
+                        self._apply_responsive_layout
+                    )
+                self._responsive_timer.start(60)
         except Exception:
             pass
         # debounced save geometry
@@ -4502,9 +4539,10 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
 
-        # logo: altura proporcional (máx 14% da altura, teto 110)
+        # logo: altura proporcional (teto 92 — topo nao pode comer o corpo
+        # numa tela de 900px; v1.1.0 usava ate 126px e espremia o resto)
         try:
-            logo_h = max(40, min(110, int(h * 0.12)))
+            logo_h = max(40, min(92, int(h * 0.105)))
             self.logo_lbl.setMaximumHeight(logo_h + 16)
             self.logo_lbl.setMinimumHeight(max(36, logo_h // 2))
             self._apply_logo()
@@ -4524,7 +4562,7 @@ class MainWindow(QMainWindow):
         # video host mínimo: ~35–45% da altura útil do body
         try:
             body_h = max(120, self.split_body.height() if self.split_body.height() > 50 else int(h * 0.55))
-            vmin = max(100, min(420, int(body_h * 0.42)))
+            vmin = max(90, min(260, int(body_h * 0.34)))
             self.video_host.setMinimumHeight(vmin)
         except Exception:
             pass
@@ -4547,7 +4585,7 @@ class MainWindow(QMainWindow):
 
         # log mínimo
         try:
-            log_min = 36 if h < 600 else (48 if h < 800 else 64)
+            log_min = 32 if h < 600 else (40 if h < 800 else 48)
             self.log.setMinimumHeight(log_min)
         except Exception:
             pass
@@ -4579,8 +4617,14 @@ class MainWindow(QMainWindow):
                     if sc:
                         ag = sc.availableGeometry()
                         x, y = ag.x() + 40, ag.y() + 40
-                ww = max(640, min(ww, 4000))
-                hh = max(420, min(hh, 3000))
+                # nunca restaurar maior que a area util da tela atual
+                # (config salva em monitor maior cortava a janela no Mac)
+                try:
+                    _sw, _sh = self._screen_work_area()
+                except Exception:
+                    _sw, _sh = 4000, 3000
+                ww = max(640, min(ww, _sw))
+                hh = max(420, min(hh, _sh))
                 self.setGeometry(x, y, ww, hh)
                 restored = True
             except Exception:
@@ -4593,27 +4637,48 @@ class MainWindow(QMainWindow):
                 self.resize(ww, hh)
             except Exception:
                 self.resize(1100, 720)
-        # splitters
-        try:
-            bs = cfg.get("split_body_sizes")
-            if isinstance(bs, list) and len(bs) >= 2:
-                self.split_body.setSizes([max(120, int(bs[0])), max(100, int(bs[1]))])
-        except Exception:
-            pass
-        try:
-            ms = cfg.get("split_main_sizes")
-            if isinstance(ms, list) and len(ms) >= 2:
-                self.split_main.setSizes([max(200, int(ms[0])), max(60, int(ms[1]))])
-        except Exception:
-            pass
-        try:
-            ls = cfg.get("split_lists_sizes")
-            if isinstance(ls, list) and len(ls) >= 2:
-                self.split_lists.setSizes([max(80, int(ls[0])), max(80, int(ls[1]))])
-        except Exception:
-            pass
-        if cfg.get("window_maximized"):
+        # splitters: guarda as PROPORCOES salvas e aplica depois que a
+        # janela assentar; proporcao degenerada (ex.: painel espremido
+        # salvo pela v1.1.0) volta ao padrao em vez de cortar conteudo
+        self._saved_split_ratios = {}
+        for _key, _padrao in (
+            ("split_body_sizes", 0.55),
+            ("split_main_sizes", 0.82),
+            ("split_lists_sizes", 0.5),
+        ):
+            try:
+                _v = cfg.get(_key)
+                if isinstance(_v, list) and len(_v) >= 2:
+                    _a, _b = float(_v[0]), float(_v[1])
+                    _r = _a / (_a + _b) if (_a + _b) > 0 else _padrao
+                    if not (0.25 <= _r <= 0.85):
+                        _r = _padrao
+                    self._saved_split_ratios[_key] = _r
+            except Exception:
+                pass
+        QTimer.singleShot(120, self._apply_saved_split_ratios)
+        if cfg.get("window_maximized") or sys.platform == "darwin":
+            # Mac: abre sempre em tela cheia (maximizada ocupando a tela),
+            # padrao que o Alan exige nos programas da familia
             QTimer.singleShot(30, self.showMaximized)
+
+    def _apply_saved_split_ratios(self):
+        """Aplica proporcoes salvas dos splitters sobre o tamanho atual."""
+        ratios = getattr(self, "_saved_split_ratios", {}) or {}
+        for splitter, key, padrao in (
+            (self.split_body, "split_body_sizes", 0.55),
+            (self.split_main, "split_main_sizes", 0.82),
+            (self.split_lists, "split_lists_sizes", 0.5),
+        ):
+            try:
+                total = sum(splitter.sizes())
+                if total <= 0:
+                    continue
+                r = float(ratios.get(key, padrao))
+                r = max(0.25, min(0.85, r))
+                splitter.setSizes([int(total * r), int(total * (1 - r))])
+            except Exception:
+                pass
 
     def _schedule_geom_save(self):
         try:
@@ -4691,7 +4756,7 @@ class MainWindow(QMainWindow):
         nxt = order[(idx + 1) % len(order)]
         set_language(nxt)
         try:
-            save_config({"language": nxt})
+            save_config({"language": nxt, "language_explicit": True})
         except Exception:
             pass
         self.apply_ui_language()
@@ -4858,9 +4923,11 @@ def main():
     app.setApplicationName(APP_NAME)
     app.setStyle("Fusion")
     w = MainWindow()
-    # geometria já restaurada no __init__; se não maximizado, show normal
-    if not w.isMaximized() and not w.isVisible():
-        w.show()
+    if sys.platform == "darwin":
+        # Mac: abre em tela cheia (maximizada ocupando a tela do MacBook,
+        # mesmo comportamento aprovado nos outros programas da familia;
+        # nao e o fullscreen nativo de espaco proprio sem barra de menu)
+        w.showMaximized()
     elif w.isMaximized():
         w.showMaximized()
     else:

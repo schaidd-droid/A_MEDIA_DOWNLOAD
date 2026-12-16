@@ -6,6 +6,27 @@ converter para **MP3 320 kbps**, ouvir na playlist estilo Winamp e
 pré-visualizar no PVW. Versões para **Windows** e **Mac**, com o logo
 **A Media Download Studio** no topo da janela e como ícone do app.
 
+## Novidades da v1.1.1 (correção do Mac)
+
+- **Abre em tela cheia no Mac**: a janela já abre maximizada ocupando a
+  tela do MacBook (com a barra de menu visível, igual aos outros
+  programas da família — não é o fullscreen de espaço próprio).
+- **Layout sem corte nem sobreposição**: os painéis da direita
+  ("Arquivos baixados" e playlist Winamp) não ficam mais espremidos com
+  botões cortados. Causa: as duas colunas exigiam ~762px de largura
+  mínima, mas recebiam ~493px numa tela de 1440px — os quatro botões de
+  arquivo eram espremidos para ~55px cada. Agora eles ficam em grade
+  2×2, os botões do Winamp são elásticos, o topo/logo é mais baixo e as
+  proporções dos painéis são validadas ao restaurar (configuração salva
+  degenerada da v1.1.0 volta ao padrão em vez de cortar o conteúdo).
+- **Redimensionar responde**: o layout responsivo não recarrega mais o
+  logo a cada movimento da janela.
+- **Português por padrão nos dois sistemas**: idioma salvo sem escolha
+  explícita (ex.: espanhol por cliques acidentais no botão 🌐) volta
+  para português uma vez; trocar pelo botão continua valendo.
+- A prova final é na tela do Mac: medido em 1440×855/900, 1280×800 e
+  1024×640 sem controle cortado (ver `test_layout_mac.py`).
+
 ## Novidades da v1.1.0
 
 - **Progresso de download de verdade**: a barra e a porcentagem avançam
@@ -69,6 +90,8 @@ python A_Media_Download.py --versao
 
 ## Histórico
 
+- **v1.1.1** (2026-12-16): correção de layout do Mac (abre maximizada/
+  tela cheia, painéis sem corte, resize responsivo, português padrão).
 - **v1.1.0** (2026-12-15): progresso/marcadores/contador de tempo
   corrigidos, versão Mac, yt-dlp + ffmpeg embutidos, logo/ícone nos
   dois sistemas.
