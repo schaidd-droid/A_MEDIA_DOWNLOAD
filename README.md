@@ -6,6 +6,35 @@ converter para **MP3 320 kbps**, ouvir na playlist estilo Winamp e
 pré-visualizar no PVW. Versões para **Windows** e **Mac**, com o logo
 **A Media Download Studio** no topo da janela e como ícone do app.
 
+## Novidades da v1.2.0 (imagem do preview no Mac)
+
+- Na v1.1.2 o relato no MacBook foi: **o som tocava, a imagem não
+  aparecia e nenhum erro era mostrado**. A v1.2.0 troca a forma de
+  apresentar o vídeo no Mac e fecha os buracos que permitiam esse
+  preto silencioso:
+- **Apresentação por frames próprios no Mac**: o programa recebe os
+  frames do player (QVideoSink) e desenha a imagem ele mesmo no PVW,
+  sem depender do widget de vídeo nativo do macOS
+  (QVideoWidget/AVPlayerLayer). Pausado, o último frame fica na tela.
+  Play/pause/timeline/volume/VU seguem sincronizados com o áudio.
+  No Windows nada muda (segue o player aprovado).
+- **Só H.264 8-bit comprovado toca direto**: HEVC (a tag `hev1` comum
+  em arquivo mesclado é recusada em silêncio pelo player do Mac: áudio
+  toca, vídeo preto), H.264 10-bit, VP9/AV1/WebM/MKV e qualquer
+  arquivo cujo codec não foi confirmado vão para o **proxy de preview**
+  H.264 High yuv420p + AAC (cacheado, original intacto).
+- **Watchdog sem imagem**: se estiver tocando e nenhum frame for
+  apresentado em poucos segundos, o programa gera o proxy
+  automaticamente; se nem o proxy apresentar imagem, mostra o erro
+  nomeado. Nunca mais preto silencioso.
+- **Diagnóstico sob o PVW**: linha pequena com player, codec, rota
+  (direta/proxy), tamanho do vídeo, frames apresentados e luminância
+  — se algo falhar, uma foto dessa linha diz exatamente onde parou.
+- Layout/tela cheia do Mac, português, progresso e contador como na
+  v1.1.2. A prova final é no MacBook: abrir o vídeo que só tocava o
+  som e conferir imagem + som no PVW, com `frames` subindo na linha
+  de diagnóstico.
+
 ## Novidades da v1.1.2 (preview de vídeo no Mac)
 
 - **O vídeo baixado agora toca e aparece no preview (PVW) do Mac.**
@@ -114,6 +143,11 @@ python A_Media_Download.py --versao
 
 ## Histórico
 
+- **v1.2.0** (2026-12-16): imagem do preview no Mac (apresentação por
+  frames próprios via QVideoSink, só H.264 8-bit comprovado direto,
+  HEVC/10-bit/probe incerto via proxy, watchdog som-sem-imagem e
+  diagnóstico sob o PVW). Relato da v1.1.2: som tocava, imagem não,
+  sem erro.
 - **v1.1.2** (2026-12-16): preview de vídeo no Mac (download prefere
   H.264/AAC, proxy automático p/ VP9/AV1/WebM/MKV, erros nomeados).
 - **v1.1.1** (2026-12-16): correção de layout do Mac (abre maximizada/
