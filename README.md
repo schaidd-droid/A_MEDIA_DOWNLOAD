@@ -6,6 +6,23 @@ converter para **MP3 320 kbps**, ouvir na playlist estilo Winamp e
 pré-visualizar no PVW. Versões para **Windows** e **Mac**, com o logo
 **A Media Download Studio** no topo da janela e como ícone do app.
 
+## Novidades da v1.2.1 (imagem do preview no Windows)
+
+- Relato 2026-12-26: num notebook Windows, vídeo baixado do YouTube
+  não aparecia no preview; Instagram/TikTok (H.264) apareciam. O
+  player do Windows (Media Foundation) depende de extensões para
+  VP9/AV1/HEVC, que nem toda máquina tem.
+- A proteção do Mac v1.2.0 agora vale também no Windows:
+  apresentação por frames próprios (QVideoSink), direto só H.264
+  8-bit 4:2:0 confirmado pelo probe, proxy compatível automático
+  (H.264 High yuv420p avc1 + AAC, cacheado) para o resto, watchdog
+  som-sem-imagem e linha diagnóstica sob o PVW.
+- Download prefere H.264/AAC por faixa de resolução, sem trocar um
+  4K/1080p VP9/AV1 por H.264 de faixa menor em silêncio.
+- Prova final no notebook do Alan: abrir o vídeo do YouTube que não
+  aparecia e conferir imagem + som, com `frames` subindo no
+  diagnóstico.
+
 ## Novidades da v1.2.0 (imagem do preview no Mac)
 
 - Na v1.1.2 o relato no MacBook foi: **o som tocava, a imagem não
@@ -143,6 +160,9 @@ python A_Media_Download.py --versao
 
 ## Histórico
 
+- **v1.2.1** (2026-12-26): mesma proteção de preview do Mac no
+  Windows (frames próprios, proxy p/ VP9/AV1/HEVC, watchdog,
+  diagnóstico) após relato de YouTube sem imagem num notebook.
 - **v1.2.0** (2026-12-16): imagem do preview no Mac (apresentação por
   frames próprios via QVideoSink, só H.264 8-bit comprovado direto,
   HEVC/10-bit/probe incerto via proxy, watchdog som-sem-imagem e

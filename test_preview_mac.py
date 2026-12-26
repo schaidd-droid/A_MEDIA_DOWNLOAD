@@ -44,7 +44,7 @@ for name, args, esperado in casos:
     win = app.preview_needs_proxy(path, probe, platform="win32")
     print(f"{name}: probe={probe} proxy_mac={got} (esperado {esperado}) proxy_win={win}")
     assert got is esperado, name
-    assert win is False, "Windows nao pode mudar"
+    assert win is esperado, "Windows v1.2.1 = mesma protecao do Mac"
 
 # probe que falhou (codec desconhecido) nao e prova: video -> proxy,
 # audio puro conhecido -> direto

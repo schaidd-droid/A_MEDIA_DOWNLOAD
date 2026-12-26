@@ -93,7 +93,7 @@ except Exception:
 # ===================== constantes / pastas =====================
 
 APP_NAME = "A Media Download"
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.2.1"
 APP_DIR = Path.home() / "Documents" / "A_Media_Download"
 DEFAULT_DOWNLOADS = APP_DIR / "Downloads"
 CONFIG_PATH = APP_DIR / "config.json"
@@ -1138,6 +1138,44 @@ class InfoWorker(QThread):
             self.failed.emit(str(e))
 
 
+def download_format(quality: str, url: str):
+    """(fmt, sort, audio_only) do yt-dlp.
+
+    Prefere H.264 (avc1)+AAC (mp4a) — toca direto no preview Mac/
+    Windows — mas POR FAIXA de resolucao: nunca troca um 4K/1080p
+    VP9/AV1 por um H.264 de faixa menor em silencio. Dentro da mesma
+    faixa, H.264 primeiro; sem H.264 na faixa, o melhor da faixa
+    (o preview usa proxy compativel). Redes sociais: stream unico
+    H.264 se houver; TikTok mantem "best" (extractor fragil)."""
+    ul = (url or "").lower()
+    is_tiktok = any(x in ul for x in ("tiktok.com", "vm.tiktok", "vt.tiktok"))
+    is_simple = is_tiktok or any(
+        x in ul for x in (
+            "instagram.com", "instagr.am", "facebook.com", "fb.watch",
+            "twitter.com", "x.com/", "reddit.com", "redd.it"))
+    if quality == "audio":
+        return "ba/b", "abr,aext:m4a", True
+    if is_tiktok:
+        return "best", None, False
+    if is_simple:
+        return "best[vcodec^=avc1]/best", "res,ext:mp4:m4a", False
+    def tiers(faixas, cap=None):
+        partes = []
+        for h in faixas:
+            teto = f"[height<={cap}]" if cap else ""
+            partes.append(f"bv*[vcodec^=avc1][height>={h}]{teto}+ba[acodec^=mp4a]")
+            partes.append(f"bv*[height>={h}]{teto}+ba")
+        teto = f"[height<={cap}]" if cap else ""
+        partes += [f"bv*[vcodec^=avc1]{teto}+ba[acodec^=mp4a]",
+                   f"bv*{teto}+ba", f"b{teto}", "b"]
+        return "/".join(partes)
+    if quality == "1080":
+        return tiers((1080, 720), cap=1080), "res:1080,ext:mp4:m4a", False
+    if quality == "720":
+        return tiers((720, 480), cap=720), "res:720,ext:mp4:m4a", False
+    return tiers((2160, 1440, 1080, 720)), "res,ext:mp4:m4a", False
+
+
 class DownloadWorker(QThread):
     """Subprocess yt-dlp isolado, com progresso detalhado (v1.1.0)."""
     progress = Signal(str, float)
@@ -1234,47 +1272,9 @@ class DownloadWorker(QThread):
         before = {str(p.resolve()) for p in Path(self.out_dir).glob("*") if p.is_file()}
         outtmpl = str(Path(self.out_dir) / "%(title).80s [%(id)s].%(ext)s")
 
-        # formatos (maior qualidade possível)
+        fmt, sort, audio_only = download_format(self.quality, self.url)
         ul = self.url.lower()
-        is_ig = "instagram.com" in ul or "instagr.am" in ul
-        is_simple = is_ig or any(
-            x in ul for x in (
-                "tiktok.com", "vm.tiktok", "vt.tiktok",
-                "facebook.com", "fb.watch", "twitter.com", "x.com/",
-                "reddit.com", "redd.it",
-            )
-        )
-        if self.quality == "1080":
-            fmt = ("bv*[vcodec^=avc1][height<=1080]+ba[acodec^=mp4a]/"
-                   "bv*[height<=1080]+ba/b[height<=1080]/b")
-            sort = "res:1080,ext:mp4:m4a"
-            audio_only = False
-        elif self.quality == "720":
-            fmt = ("bv*[vcodec^=avc1][height<=720]+ba[acodec^=mp4a]/"
-                   "bv*[height<=720]+ba/b[height<=720]/b")
-            sort = "res:720,ext:mp4:m4a"
-            audio_only = False
-        elif self.quality == "audio":
-            # melhor faixa de áudio; conversão final para MP3 CBR 320k via ffmpeg
-            fmt = "ba/b"
-            sort = "abr,aext:m4a"
-            audio_only = True
-        else:
-            # best — prioriza ≥1080 (YouTube/Vimeo); Instagram usa best disponível
-            fmt = "bv*[vcodec^=avc1]+ba[acodec^=mp4a]/bv*+ba/b"
-            sort = "res:1080,ext:mp4:m4a"
-            audio_only = False
-
         is_tiktok = any(x in ul for x in ("tiktok.com", "vm.tiktok", "vt.tiktok"))
-
-        # Redes sociais: formato mais simples (streams costumam ser únicos)
-        if is_simple and not audio_only:
-            fmt = "best"
-            sort = "res,ext:mp4:m4a"
-        # TikTok: evita -S complexo (quebra em várias versões do extractor)
-        if is_tiktok and not audio_only:
-            fmt = "best"
-            sort = None
 
         # vídeo+áudio separados = 2 partes (mostra "parte 1 de 2" no rodapé)
         self._parte_n = 2 if ("+" in fmt and not audio_only) else 1
@@ -2047,17 +2047,20 @@ class RealAudioVu:
 
 
 
-# ===================== Preview no Mac (proxy + frames) =====================
+# ===================== Preview Mac/Windows (proxy + frames) =============
 # Nas builds nao ha libmpv: o PVW usa Qt Multimedia. No macOS o backend
-# e o AVFoundation, que NAO decodifica VP9/AV1/WebM/MKV/AVI etc. Como o
+# e o AVFoundation e no Windows e o Media Foundation; nenhum dos dois
+# garante VP9/AV1/HEVC/WebM/MKV/AVI (depende de extensoes/codecs da
+# maquina — relato 2026-12-26: YouTube nao aparecia num notebook
+# Windows, Instagram/TikTok H.264 apareciam). Como o
 # download pode gerar MP4 com VP9/AV1 (YouTube) ou o usuario pode abrir
 # qualquer arquivo local, nesses casos o preview ficava preto, sem erro
 # nenhum na tela. Solucao em camadas:
 #   1. proxy MP4 H.264/AAC com o ffmpeg embutido (cacheado) para tudo
 #      que nao seja H.264 8-bit comprovado pelo probe;
 #   2. apresentacao por frames proprios (QVideoSink -> widget nosso que
-#      desenha o QImage), sem depender do QVideoWidget/AVPlayerLayer
-#      do macOS — relato da v1.1.2: som tocava, imagem nao aparecia e
+#      desenha o QImage), sem depender do QVideoWidget nativo
+#      (AVPlayerLayer/Media Foundation) — relato da v1.1.2: som tocava, imagem nao aparecia e
 #      nenhum erro era emitido;
 #   3. watchdog: tocando sem nenhum frame apresentado -> gera o proxy
 #      automaticamente (ou erro nomeado, se ja era proxy).
@@ -2065,7 +2068,7 @@ class RealAudioVu:
 _AVF_AUDIO_OK = {"aac", "mp3", "alac", "pcm_s16le", "pcm_s24le"}
 _AVF_EXT_OK = {".mp4", ".mov", ".m4v"}
 _AUDIO_EXT_OK = {".mp3", ".m4a", ".aac", ".wav", ".aif", ".aiff"}
-# pixel formats 8-bit 4:2:0 que o AVFoundation decodifica com certeza
+# pixel formats 8-bit 4:2:0 que o AVFoundation/Media Foundation decodificam com certeza
 _AVF_PIX_OK = {"yuv420p", "yuvj420p", "nv12"}
 
 
@@ -2079,13 +2082,17 @@ def parse_ffmpeg_probe(text: str) -> dict:
         if m:
             info["duration"] = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
         m = re.search(r"Stream #\d+:\d+.*?: Video: ([a-zA-Z0-9_]+)"
-                      r"(?: \(([^)]*)\))?(?: \(([a-zA-Z0-9]{4}) / [^)]*\))?"
-                      r", ([a-zA-Z0-9_]+)", line)
+                      r"((?: \([^)]*\))*), ([a-zA-Z0-9_]+)", line)
         if m and info["video"] is None:
             info["video"] = m.group(1).lower()
-            info["profile"] = (m.group(2) or "").strip() or None
-            info["tag"] = (m.group(3) or "").lower() or None
-            info["pix_fmt"] = m.group(4).lower()
+            grupos = re.findall(r"\(([^)]*)\)", m.group(2) or "")
+            for g in grupos:
+                tag = re.match(r"([a-zA-Z0-9]{4}) / ", g)
+                if tag:
+                    info["tag"] = tag.group(1).lower()
+                elif info["profile"] is None and not g.startswith("lib"):
+                    info["profile"] = g.strip() or None
+            info["pix_fmt"] = m.group(3).lower()
             sz = re.search(r", (\d{2,5})x(\d{2,5})[\s,\[]", line)
             if sz:
                 info["width"], info["height"] = int(sz.group(1)), int(sz.group(2))
@@ -2109,11 +2116,18 @@ def probe_media(path: str) -> dict:
         return parse_ffmpeg_probe("")
 
 
-def preview_needs_proxy(path: str, probe: dict, platform: str | None = None) -> bool:
-    """True se o Qt Multimedia/AVFoundation nao toca este arquivo direto.
+def preview_frames_platform(platform: str | None = None) -> bool:
+    """Plataformas das builds (sem libmpv) onde o PVW usa frames
+    proprios + proxy: macOS (AVFoundation) e Windows (Media
+    Foundation, cujos codecs VP9/AV1/HEVC dependem de extensoes)."""
+    return (platform or sys.platform) in ("darwin", "win32")
 
-    So vale para o macOS (backend AVFoundation). No Windows o PVW segue
-    como sempre foi. Audio puro compativel nao precisa de proxy.
+
+def preview_needs_proxy(path: str, probe: dict, platform: str | None = None) -> bool:
+    """True se o Qt Multimedia nao toca este arquivo direto com certeza.
+
+    Vale para macOS e Windows (v1.2.1). Audio puro compativel nao
+    precisa de proxy.
 
     Regra estrita (v1.2.0, apos "som toca, imagem nao, sem erro" na
     v1.1.2): direto so com H.264 8-bit 4:2:0 COMPROVADO pelo probe.
@@ -2122,7 +2136,7 @@ def preview_needs_proxy(path: str, probe: dict, platform: str | None = None) -> 
     10-bit idem, e probe que falhou nao e prova de nada — arquivo de
     video sem codec confirmado tambem vai para proxy.
     """
-    if (platform or sys.platform) != "darwin":
+    if not preview_frames_platform(platform):
         return False
     ext = Path(path).suffix.lower()
     video, audio = probe.get("video"), probe.get("audio")
@@ -2136,7 +2150,7 @@ def preview_needs_proxy(path: str, probe: dict, platform: str | None = None) -> 
     if video != "h264":
         return True
     pix = probe.get("pix_fmt")
-    if pix is not None and pix not in _AVF_PIX_OK:
+    if pix not in _AVF_PIX_OK:  # sem pix_fmt confirmado 8-bit -> proxy
         return True
     profile = (probe.get("profile") or "").lower()
     if "10" in profile:  # High 10 / 10-bit: AVFoundation nao decodifica
@@ -2243,9 +2257,9 @@ def image_mean_luminance(img) -> float:
 
 
 class FrameWidget(QWidget):
-    """Apresentacao do PVW controlada pelo programa (macOS): desenha o
+    """Apresentacao do PVW controlada pelo programa (Mac/Windows): desenha o
     ultimo QImage recebido do QVideoSink, mantendo a proporcao. Nao
-    depende do QVideoWidget/AVPlayerLayer, que no Mac do Alan tocava o
+    depende do QVideoWidget nativo, que no Mac do Alan tocava o
     audio sem apresentar imagem e sem emitir erro (v1.1.2). Pausado, o
     ultimo frame continua na tela."""
 
@@ -2285,8 +2299,8 @@ class FrameWidget(QWidget):
 class PvwPlayer:
     """Preview estável: MPV embutido ou Qt Multimedia.
     VU: mesma estratégia do Presenter (FileVuProbe + loopback + af-metadata).
-    No macOS (Qt Multimedia), a imagem e apresentada por frames proprios
-    (QVideoSink -> FrameWidget); no Windows segue o QVideoWidget aprovado.
+    No Mac e no Windows (Qt Multimedia das builds), a imagem e
+    apresentada por frames proprios (QVideoSink -> FrameWidget).
     """
 
     def __init__(self, host: QWidget):
@@ -2309,7 +2323,7 @@ class PvwPlayer:
         self.on_error = None      # callable(str) — erro nomeado p/ a UI
         self._want_play = False
         self._first_frame_done = False
-        # apresentacao por frames (macOS): estatisticas p/ diagnostico
+        # apresentacao por frames: estatisticas p/ diagnostico
         self._sink = None
         self._frame_widget = None
         self.frames_received = 0
@@ -2359,8 +2373,8 @@ class PvwPlayer:
                 self._audio = QAudioOutput(self.host)
                 self._audio.setVolume(1.0)
                 self._player.setAudioOutput(self._audio)
-                if sys.platform == "darwin" and QVideoSink is not None:
-                    # Mac: frames proprios, sem QVideoWidget/AVPlayerLayer
+                if preview_frames_platform() and QVideoSink is not None:
+                    # Mac/Windows: frames proprios, sem QVideoWidget nativo
                     self._frame_widget = FrameWidget(self.host)
                     self._video = self._frame_widget
                     self._sink = QVideoSink(self.host)
@@ -2431,7 +2445,7 @@ class PvwPlayer:
             nomes = {
                 QMediaPlayer.NoError: "",
                 QMediaPlayer.ResourceError: "arquivo não encontrado ou inacessível",
-                QMediaPlayer.FormatError: "formato/codec não suportado pelo player do Mac",
+                QMediaPlayer.FormatError: "formato/codec não suportado pelo player deste computador",
                 QMediaPlayer.NetworkError: "erro de rede ao abrir o vídeo",
                 QMediaPlayer.AccessDeniedError: "sem permissão para abrir o arquivo",
             }
@@ -2447,7 +2461,7 @@ class PvwPlayer:
         try:
             if status == QMediaPlayer.InvalidMedia:
                 self._report_error(
-                    "Preview: o player do Mac não conseguiu abrir este "
+                    "Preview: o player deste computador não conseguiu abrir este "
                     "formato/codec")
                 return
             if status in (QMediaPlayer.LoadedMedia, QMediaPlayer.BufferedMedia):
@@ -2458,7 +2472,7 @@ class PvwPlayer:
             pass
 
     def _show_first_frame(self):
-        """Pausado, o AVFoundation pode nao desenhar frame nenhum:
+        """Pausado, o backend pode nao desenhar frame nenhum:
         toca um instante mudo e pausa, para a imagem aparecer."""
         if self.backend != "qtmm" or not self._player:
             return
@@ -4083,7 +4097,7 @@ class MainWindow(QMainWindow):
                 partes.append(f"rota {self._pvw_route}")
             if p.frame_size[0]:
                 partes.append(f"{p.frame_size[0]}×{p.frame_size[1]}")
-            if p.backend == "qtmm" and sys.platform == "darwin":
+            if p.backend == "qtmm" and preview_frames_platform():
                 partes.append(f"frames {p.frames_received}")
                 if p.frame_luminance >= 0:
                     partes.append(f"lum {int(p.frame_luminance * 100)}%")
@@ -4096,11 +4110,11 @@ class MainWindow(QMainWindow):
         self._pvw_codec = codec or ""
         self._pvw_has_video = bool(has_video)
         self._pvw_loaded_at = time.monotonic()
-        # watchdog so onde a apresentacao e nossa (Mac/Qt Multimedia)
+        # watchdog onde a apresentacao e nossa (Mac/Windows Qt Multimedia)
         self._pvw_watchdog_done = not (
             self._player is not None
             and self._player.backend == "qtmm"
-            and sys.platform == "darwin"
+            and preview_frames_platform()
             and has_video)
         self._update_pvw_diag(force=True)
 
@@ -4131,7 +4145,7 @@ class MainWindow(QMainWindow):
                               probe=probe_media(original))
         else:
             self._on_pvw_error(
-                "Preview: o player do Mac tocou o áudio mas não "
+                "Preview: o player tocou o áudio mas não "
                 "apresentou nenhum frame de vídeo "
                 f"(codec {self._pvw_codec or '?'}, rota {self._pvw_route})")
 
@@ -4158,9 +4172,9 @@ class MainWindow(QMainWindow):
             self._init_player()
         original = path
         route, codec, has_video = "direta", "", False
-        # Mac sem libmpv: so H.264 8-bit comprovado toca direto; o
-        # resto (VP9/AV1/HEVC/WebM/MKV/10-bit...) via proxy em cache.
-        if self._player.backend == "qtmm" and sys.platform == "darwin":
+        # Mac/Windows sem libmpv: so H.264 8-bit comprovado toca
+        # direto; o resto (VP9/AV1/HEVC/WebM/MKV/10-bit...) via proxy.
+        if self._player.backend == "qtmm" and preview_frames_platform():
             probe = probe_media(path)
             codec = probe.get("video") or ""
             has_video = probe.get("video") is not None
@@ -4168,12 +4182,12 @@ class MainWindow(QMainWindow):
                 proxy = preview_proxy_path(path)
                 if proxy.is_file() and proxy.stat().st_size > 0:
                     self._log(f"PVW: preview via proxy ({codec or 'formato'} "
-                              f"não toca direto no Mac)")
+                              f"não toca direto neste computador)")
                     path = str(proxy)
                     route = "proxy (cache)"
                 else:
                     self.lbl_meta.setText(
-                        "Preparando preview para o Mac… 0% "
+                        "Preparando preview… 0% "
                         f"({codec or 'formato'} não toca direto)")
                     self._log("PVW: gerando proxy de preview…")
                     self._start_proxy(path, autoplay, probe)
@@ -4196,7 +4210,7 @@ class MainWindow(QMainWindow):
 
     def _on_proxy_progress(self, pct: int):
         if self._proxy_pending:
-            self.lbl_meta.setText(f"Preparando preview para o Mac… {pct}%")
+            self.lbl_meta.setText(f"Preparando preview… {pct}%")
 
     def _on_proxy_done(self, original: str, proxy: str):
         pending, self._proxy_pending = self._proxy_pending, None
